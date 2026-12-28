@@ -1,17 +1,16 @@
 """
-PyKart API - a tiny online store backend.
+PyKart API - Day 7: requests, responses and status codes.
 
-Each function below runs when someone opens its URL.
-The line above each function (starting with @app.get) is the URL.
-Fix the code INSIDE the functions. You don't need to change the @app.get lines.
+Part 1 and 2: explore the endpoints that are already here.
+Part 4: build the 3 new endpoints marked TODO at the bottom.
+
+Run:  python -m uvicorn main:app --reload
+Docs: http://127.0.0.1:8000/docs
 """
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 app = FastAPI(title="PyKart API")
 
-# ---------------------------------------------------------------
-# Store data (no database yet - everything lives in dictionaries and lists)
-# ---------------------------------------------------------------
 products = {
     "P101": {"name": "Smartphone X1", "category": "Mobiles", "price": 14999, "stock": 10},
     "P102": {"name": "Wireless Earbuds", "category": "Mobiles", "price": 1999, "stock": 4},
@@ -21,135 +20,200 @@ products = {
 }
 
 # Product ID -> quantity in the customer's cart
-cart = {"P101": 1, "P103": 3, "P105": 2}
+cart = {}
 
-# Product IDs of the last 6 orders, newest first
-recent_orders = ["P103", "P101", "P103", "P105", "P101", "P103"]
+REQUIRED_FIELDS = ["name", "category", "price", "stock"]
 
 
-# No bug here - this page works
+def missing_fields(product):
+    missing = []
+    for field in REQUIRED_FIELDS:
+        if field not in product:
+            missing.append(field)
+    return missing
+
+
 @app.get("/")
 def home():
-    return {"message": "Welcome to PyKart! Open /docs to see every page of the API."}
+    return {"message": "Welcome to PyKart API. Open /docs to explore."}
 
 
-# Ticket 1
+# GET: read all products, or only one category with ?category=
 @app.get("/products")
-def all_products():
-    names = []
-    for product in products.values():
-        names.append(product["name"])
-    return {"count": len(names), "products": names}
+def list_products(category: str = ""):
+    if category == "":
+        return products
+    result = {}
+    for product_id, product in products.items():
+        if product["category"].lower() == category.lower():
+            result[product_id] = product
+    return result
 
 
-# Ticket 2
-@app.get("/cart-total")
-def cart_total():
-    total = 0
-    items = 0
-    for product_id, quantity in cart.items():
-        price = products[product_id]["price"]
-        total = total + (price * quantity)
-        items = items + quantity
-    return {"items": items, "total": total}
+# GET: read one product (path parameter)
+@app.get("/products/{product_id}")
+def get_product(product_id: str):
+    product_id = product_id.upper()
+    if product_id not in products:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return products[product_id]
 
 
-# Ticket 3
+# GET with a number in the query: /price-table/P103?qty=3
 @app.get("/price-table/{product_id}")
-def price_table(product_id: str, max_qty: int = 5):
-    product_id = product_id.strip().upper()
+def price_table(product_id: str, qty: int = 3):
+    product_id = product_id.upper()
     if product_id not in products:
-        return {"error": "Product not found"}
-
+        raise HTTPException(status_code=404, detail="Product not found")
     price = products[product_id]["price"]
-    prices = {}
-    for qty in range(1, max_qty + 1):
-        prices[qty] = price * qty
-    return {"product": products[product_id]["name"], "prices": prices}
+    table = {}
+    for n in range(1, qty + 1):
+        table[n] = price * n
+    return {"product": products[product_id]["name"], "prices": table}
 
 
-# Ticket 4
-@app.get("/sale-countdown")
-def sale_countdown(start: int = 5):
-    numbers = []
-    for second in range(start, 0, -1):
-        numbers.append(second)
-    return {"countdown": numbers, "message": "Flash sale is live!"}
+# POST: create a new product. The product comes in the request body as JSON.
+@app.post("/products/{product_id}", status_code=201)
+def add_product(product_id: str, product: dict):
+    product_id = product_id.upper()
+    if product_id in products:
+        raise HTTPException(status_code=400, detail="Product already exists")
+    missing = missing_fields(product)
+    if len(missing) > 0:
+        raise HTTPException(status_code=400, detail="Missing: " + ", ".join(missing))
+    products[product_id] = product
+    return {"message": "Product added", "product": product}
 
 
-# Ticket 5
-@app.get("/mask-phone")
-def mask_phone(phone: str):
-    phone = phone.replace(" ", "")
-    masked = ""
-    # Hide every digit except the last 4
-    for i in range(len(phone)):
-        if i < len(phone) - 4:
-            masked = masked + "*"
-        else:
-            masked = masked + phone[i]
-    return {"masked": masked}
-
-
-# Ticket 6
-@app.get("/budget-buy")
-def budget_buy(product_id: str, budget: int):
-    product_id = product_id.strip().upper()
+# PUT: replace the WHOLE product, so every field must be sent
+@app.put("/products/{product_id}")
+def replace_product(product_id: str, product: dict):
+    product_id = product_id.upper()
     if product_id not in products:
-        return {"error": "Product not found"}
-
-    price = products[product_id]["price"]
-    count = 0
-    spent = 0
-    # Keep buying one more while the next one still fits in the budget
-    while spent + price <= budget:
-        spent = spent + price
-        count = count + 1
-    return {"product": products[product_id]["name"], "count": count,
-            "spent": spent, "left": budget - spent}
+        raise HTTPException(status_code=404, detail="Product not found")
+    missing = missing_fields(product)
+    if len(missing) > 0:
+        raise HTTPException(status_code=400, detail="Missing: " + ", ".join(missing))
+    products[product_id] = product
+    return {"message": "Product replaced", "product": product}
 
 
-# Ticket 7
-@app.get("/in-stock")
-def in_stock():
-    available = []
+# PATCH: change only the fields that are sent
+@app.patch("/products/{product_id}")
+def update_product(product_id: str, changes: dict):
+    product_id = product_id.upper()
+    if product_id not in products:
+        raise HTTPException(status_code=404, detail="Product not found")
+    for field, value in changes.items():
+        if field in REQUIRED_FIELDS:
+            products[product_id][field] = value
+    return {"message": "Product updated", "product": products[product_id]}
+
+
+# DELETE: remove a product
+@app.delete("/products/{product_id}")
+def delete_product(product_id: str):
+    product_id = product_id.upper()
+    if product_id not in products:
+        raise HTTPException(status_code=404, detail="Product not found")
+    removed = products.pop(product_id)
+    return {"message": "Product deleted", "product": removed}
+
+
+# ---------------------------------------------------------------
+# Part 4: build these endpoints. Read the README for the exact rules.
+# ---------------------------------------------------------------
+
+# TODO 1: GET /categories
+#   Return every category once, sorted A to Z: {"categories": ["Books", "Fashion", "Mobiles"]}
+@app.get("/categories")
+def get_categories():
+
+    categories = set()
+
     for product in products.values():
-        if product["stock"] > 0:
-            available.append(product["name"])
-    return {"in_stock": available}
+        categories.add(product["category"])
 
+    return {"categories": sorted(categories)}
 
-# Ticket 8
+# TODO 2: GET /search?q=...
+#   Return the products whose NAME contains q, ignoring capital letters:
+#   {"results": {"P103": {...}}}
+#   If nothing matches, send status 404 with detail "No products found".
 @app.get("/search")
 def search(q: str):
+
     q = q.strip().lower()
-    result = "Not found"
-    checked = 0
+
+    results = {}
+
     for product_id, product in products.items():
-        checked = checked + 1
+
         if q in product["name"].lower():
-            result = product_id + " - " + product["name"]
-            break
-    return {"result": result, "products_checked": checked}
-    
 
-# Ticket 9
-@app.get("/recently-bought")
-def recently_bought():
-    unique = set()
-    for product_id in recent_orders:
-        unique.add(products[product_id]["name"])
-    return {"recently_bought": sorted(unique)}
+            results[product_id] = product
 
+    if len(results) == 0:
 
-# Ticket 10
-@app.get("/category-count")
-def category_count():
-    counts = {}
-    for product in products.values():
-        category = product["category"]
-        if category not in counts:
-            counts[category] = 1
-        else:
-            counts[category] = counts[category] + 1
-    return {"counts": counts}
+        raise HTTPException(
+            status_code=404,
+            detail="No products found"
+        )
+
+    return {"results": results}
+
+# TODO 3a: GET /cart
+#   Return the cart: {"cart": {...}}
+@app.get("/cart")
+def get_cart():
+
+    return {"cart": cart}
+
+# TODO 3b: POST /cart/{product_id}?quantity=...
+#   Add a product to the cart. quantity is a query parameter (default 1).
+#   - Unknown product: 404, detail "Product not found"
+#   - Quantity less than 1: 400, detail "Quantity must be at least 1"
+#   - Not enough stock (count what's already in the cart): 400, detail "Only N left in stock"
+#   - Success: status 201 and {"message": "Added to cart", "cart": {...}}
+@app.post("/cart/{product_id}", status_code=201)
+def add_to_cart(product_id: str, quantity: int = 1):
+
+    product_id = product_id.upper()
+
+    # Check whether product exists
+    if product_id not in products:
+        raise HTTPException(
+            status_code=404,
+            detail="Product not found"
+        )
+
+    # Check quantity
+    if quantity < 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Quantity must be at least 1"
+        )
+
+    # Get available stock
+    stock = products[product_id]["stock"]
+
+    # Get existing quantity in cart
+    existing_quantity = cart.get(product_id, 0)
+
+    # Calculate remaining stock
+    remaining = stock - existing_quantity
+
+    # Check stock availability
+    if quantity > remaining:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Only {remaining} left in stock"
+        )
+
+    # Add quantity to cart
+    cart[product_id] = existing_quantity + quantity
+
+    return {
+        "message": "Added to cart",
+        "cart": cart
+    }
